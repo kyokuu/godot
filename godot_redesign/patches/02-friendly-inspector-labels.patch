@@ -1,0 +1,304 @@
+diff --git a/editor/settings/editor_settings.cpp b/editor/settings/editor_settings.cpp
+index 1153d98..30ce013 100644
+--- a/editor/settings/editor_settings.cpp
++++ b/editor/settings/editor_settings.cpp
+@@ -596,6 +596,8 @@ void EditorSettings::_load_defaults(Ref<ConfigFile> p_extra_config) {
+ 	EDITOR_SETTING_BASIC(Variant::INT, PROPERTY_HINT_ENUM, "interface/inspector/nested_color_mode", 0, "Containers & Resources,Resources,External Resources")
+ 	EDITOR_SETTING(Variant::BOOL, PROPERTY_HINT_NONE, "interface/inspector/delimitate_all_container_and_resources", true, "")
+ 	EDITOR_SETTING_USAGE(Variant::INT, PROPERTY_HINT_ENUM, "interface/inspector/default_property_name_style", EditorPropertyNameProcessor::STYLE_CAPITALIZED, "Raw (e.g. \"z_index\"),Capitalized (e.g. \"Z Index\"),Localized (e.g. \"Z Index\")", PROPERTY_USAGE_DEFAULT);
++	EDITOR_SETTING_BASIC(Variant::BOOL, PROPERTY_HINT_NONE, "interface/inspector/use_friendly_labels", true, "")
++	EDITOR_SETTING_BASIC(Variant::BOOL, PROPERTY_HINT_NONE, "interface/inspector/simple_view", false, "")
+ 	// The lowest value is equal to the minimum float step for 32-bit floats.
+ 	// The step must be set manually, as changing this setting should not change the step here.
+ 	EDITOR_SETTING_USAGE(Variant::FLOAT, PROPERTY_HINT_RANGE, "interface/inspector/default_float_step", 0.001, "0.0000001,1,0.0000001", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_EDITOR_BASIC_SETTING);
+diff --git a/editor/inspector/editor_property_name_processor.h b/editor/inspector/editor_property_name_processor.h
+index 8793522..5fd47ba 100644
+--- a/editor/inspector/editor_property_name_processor.h
++++ b/editor/inspector/editor_property_name_processor.h
+@@ -39,6 +39,9 @@ class EditorPropertyNameProcessor : public Node {
+ 
+ 	mutable HashMap<String, String> capitalize_string_cache;
+ 	HashMap<String, String> capitalize_string_remaps;
++	// Kept separate from `capitalize_string_remaps` so upstream l10n regex extraction is unaffected.
++	HashMap<String, String> friendly_label_remaps;
++	HashMap<String, String> friendly_hint_remaps;
+ 	LocalVector<String> stop_words; // Exceptions that shouldn't be capitalized.
+ 
+ 	HashMap<String, HashMap<String, StringName>> translation_contexts;
+@@ -69,6 +72,12 @@ public:
+ 	// `p_class` and `p_property` are only used for `STYLE_LOCALIZED`, associating the name with a translation context.
+ 	String process_name(const String &p_name, Style p_style, const String &p_property = "", const StringName &p_class = "") const;
+ 
++	// Returns a beginner-friendly label for common properties while preserving raw lookup.
++	String get_friendly_label(const String &p_name, const String &p_property = "", const StringName &p_class = "") const;
++	// Returns an optional plain-language explanation for common properties.
++	String get_friendly_hint(const String &p_property, const StringName &p_class = "") const;
++	static bool is_friendly_labels_enabled();
++
+ 	// Translate plain text group names.
+ 	String translate_group_name(const String &p_name) const;
+ 
+diff --git a/editor/inspector/editor_property_name_processor.cpp b/editor/inspector/editor_property_name_processor.cpp
+index bf6d217..1d9d3c4 100644
+--- a/editor/inspector/editor_property_name_processor.cpp
++++ b/editor/inspector/editor_property_name_processor.cpp
+@@ -128,6 +128,49 @@ String EditorPropertyNameProcessor::process_name(const String &p_name, Style p_s
+ 	ERR_FAIL_V_MSG(p_name, "Unexpected property name style.");
+ }
+ 
++bool EditorPropertyNameProcessor::is_friendly_labels_enabled() {
++	if (!EditorSettings::get_singleton()) {
++		return false;
++	}
++	return EDITOR_GET("interface/inspector/use_friendly_labels");
++}
++
++String EditorPropertyNameProcessor::get_friendly_label(const String &p_name, const String &p_property, const StringName &p_class) const {
++	if (p_class != StringName() && !p_property.is_empty()) {
++		const String *class_match = friendly_label_remaps.getptr(String(p_class) + "::" + p_property);
++		if (class_match) {
++			return *class_match;
++		}
++	}
++	if (!p_property.is_empty()) {
++		const String *prop_match = friendly_label_remaps.getptr(p_property);
++		if (prop_match) {
++			return *prop_match;
++		}
++	}
++	const String *name_match = friendly_label_remaps.getptr(p_name);
++	if (name_match) {
++		return *name_match;
++	}
++	return String();
++}
++
++String EditorPropertyNameProcessor::get_friendly_hint(const String &p_property, const StringName &p_class) const {
++	if (p_class != StringName() && !p_property.is_empty()) {
++		const String *class_match = friendly_hint_remaps.getptr(String(p_class) + "::" + p_property);
++		if (class_match) {
++			return *class_match;
++		}
++	}
++	if (!p_property.is_empty()) {
++		const String *prop_match = friendly_hint_remaps.getptr(p_property);
++		if (prop_match) {
++			return *prop_match;
++		}
++	}
++	return String();
++}
++
+ String EditorPropertyNameProcessor::translate_group_name(const String &p_name) const {
+ 	if (TranslationServer::get_singleton()) {
+ 		return TranslationServer::get_singleton()->get_property_domain()->translate(p_name, StringName());
+@@ -374,6 +417,50 @@ EditorPropertyNameProcessor::EditorPropertyNameProcessor() {
+ 	translation_contexts["normal"]["Decal::texture_normal"] = "Geometry";
+ 	translation_contexts["normal"]["detail_normal"] = "Geometry";
+ 	translation_contexts["normal"]["normal"] = "Geometry";
++
++	// Beginner-friendly labels mapped 1:1 to real Godot properties.
++	// Raw property names remain accessible via Inspector menu -> Friendly Labels / Raw.
++	friendly_label_remaps["speed_scale"] = "Animation Speed";
++	friendly_label_remaps["gravity_scale"] = "Gravity Strength";
++	friendly_label_remaps["linear_velocity"] = "Movement Velocity";
++	friendly_label_remaps["angular_velocity"] = "Spin Speed";
++	friendly_label_remaps["linear_damp"] = "Air Drag";
++	friendly_label_remaps["angular_damp"] = "Spin Drag";
++	friendly_label_remaps["mass"] = "Weight (Mass)";
++	friendly_label_remaps["friction"] = "Surface Friction";
++	friendly_label_remaps["bounce"] = "Bounciness";
++	friendly_label_remaps["collision_layer"] = "Object Layer";
++	friendly_label_remaps["collision_mask"] = "Collides With";
++	friendly_label_remaps["z_index"] = "Draw Order";
++	friendly_label_remaps["modulate"] = "Color Tint";
++	friendly_label_remaps["self_modulate"] = "Own Color Tint";
++	friendly_label_remaps["process_mode"] = "When Active";
++	friendly_label_remaps["monitoring"] = "Detect Overlaps";
++	friendly_label_remaps["monitorable"] = "Can Be Detected";
++	friendly_label_remaps["wait_time"] = "Delay (Seconds)";
++	friendly_label_remaps["one_shot"] = "Run Only Once";
++	friendly_label_remaps["autostart"] = "Start Automatically";
++	friendly_label_remaps["autoplay"] = "Auto-Play on Start";
++	friendly_label_remaps["fov"] = "Field of View";
++	friendly_label_remaps["shadow_enabled"] = "Cast Shadows";
++	friendly_label_remaps["light_energy"] = "Light Brightness";
++	friendly_label_remaps["RectangleShape2D::size"] = "Collision Size";
++	friendly_label_remaps["BoxShape3D::size"] = "Collision Size";
++	friendly_label_remaps["CircleShape2D::radius"] = "Collision Radius";
++	friendly_label_remaps["SphereShape3D::radius"] = "Collision Radius";
++	friendly_label_remaps["CapsuleShape2D::height"] = "Capsule Height";
++	friendly_label_remaps["CapsuleShape3D::height"] = "Capsule Height";
++
++	// Plain-language explanations shown alongside technical tooltips.
++	friendly_hint_remaps["gravity_scale"] = "Controls how strongly gravity pulls this object (1 = normal, 0 = floats).";
++	friendly_hint_remaps["collision_layer"] = "Which group this object belongs to for physics collisions.";
++	friendly_hint_remaps["collision_mask"] = "Which groups this object detects and collides with.";
++	friendly_hint_remaps["speed_scale"] = "Multiplies playback speed (2.0 = twice as fast, 0.5 = half speed).";
++	friendly_hint_remaps["z_index"] = "Higher numbers draw on top of lower numbers in 2D.";
++	friendly_hint_remaps["monitoring"] = "Enable so this Area emits signals when bodies or areas enter/exit.";
++	friendly_hint_remaps["monitorable"] = "Enable so other Areas can detect this Area.";
++	friendly_hint_remaps["wait_time"] = "How long the Timer counts down before firing its timeout signal.";
++	friendly_hint_remaps["one_shot"] = "Stop after finishing once instead of looping forever.";
+ }
+ 
+ EditorPropertyNameProcessor::~EditorPropertyNameProcessor() {
+diff --git a/editor/inspector/editor_inspector.h b/editor/inspector/editor_inspector.h
+index 672c829..0de964b 100644
+--- a/editor/inspector/editor_inspector.h
++++ b/editor/inspector/editor_inspector.h
+@@ -821,6 +821,8 @@ private:
+ 	bool use_doc_hints = false;
+ 	EditorPropertyNameProcessor::Style property_name_style = EditorPropertyNameProcessor::STYLE_CAPITALIZED;
+ 	bool use_settings_name_style = true;
++	bool use_friendly_labels = false;
++	bool simple_view = false;
+ 	bool use_filter = false;
+ 	bool autoclear = false;
+ 	bool use_folding = false;
+@@ -960,6 +962,12 @@ public:
+ 	// If true, the inspector will update its property name style according to the current editor settings.
+ 	void set_use_settings_name_style(bool p_enable);
+ 
++	bool is_using_friendly_labels() const;
++	void set_use_friendly_labels(bool p_enable);
++
++	bool is_simple_view() const;
++	void set_simple_view(bool p_enable);
++
+ 	void set_autoclear(bool p_enable);
+ 
+ 	void set_show_categories(bool p_show_standard, bool p_show_custom);
+diff --git a/editor/inspector/editor_inspector.cpp b/editor/inspector/editor_inspector.cpp
+index 3b1c545..12a185e 100644
+--- a/editor/inspector/editor_inspector.cpp
++++ b/editor/inspector/editor_inspector.cpp
+@@ -4707,6 +4707,11 @@ void EditorInspector::update_tree() {
+ 			continue;
+ 		}
+ 
++		if (simple_view && (p.usage & PROPERTY_USAGE_INTERNAL) && filter.is_empty()) {
++			// Simple view hides low-level internal properties until Advanced View or Search is used.
++			continue;
++		}
++
+ 		// Get the path for property.
+ 		String path = p.name;
+ 
+@@ -4806,7 +4811,14 @@ void EditorInspector::update_tree() {
+ 		if (path.begins_with("metadata/")) {
+ 			name_style = EditorPropertyNameProcessor::STYLE_RAW;
+ 		}
+-		const String property_label_string = EditorPropertyNameProcessor::get_singleton()->process_name(name_override, name_style, p.name, doc_name) + feature_tag;
++		String base_label_string;
++		if (use_friendly_labels && name_style != EditorPropertyNameProcessor::STYLE_RAW && !(p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE) && !path.begins_with("metadata/")) {
++			base_label_string = EditorPropertyNameProcessor::get_singleton()->get_friendly_label(name_override, p.name, doc_name);
++		}
++		if (base_label_string.is_empty()) {
++			base_label_string = EditorPropertyNameProcessor::get_singleton()->process_name(name_override, name_style, p.name, doc_name);
++		}
++		const String property_label_string = base_label_string + feature_tag;
+ 
+ 		// Remove the property from the path.
+ 		int idx = path.rfind_char('/');
+@@ -5587,6 +5599,30 @@ void EditorInspector::set_use_settings_name_style(bool p_enable) {
+ 	}
+ }
+ 
++bool EditorInspector::is_using_friendly_labels() const {
++	return use_friendly_labels;
++}
++
++void EditorInspector::set_use_friendly_labels(bool p_enable) {
++	if (use_friendly_labels == p_enable) {
++		return;
++	}
++	use_friendly_labels = p_enable;
++	update_tree();
++}
++
++bool EditorInspector::is_simple_view() const {
++	return simple_view;
++}
++
++void EditorInspector::set_simple_view(bool p_enable) {
++	if (simple_view == p_enable) {
++		return;
++	}
++	simple_view = p_enable;
++	update_tree();
++}
++
+ void EditorInspector::set_autoclear(bool p_enable) {
+ 	autoclear = p_enable;
+ }
+diff --git a/editor/docks/inspector_dock.h b/editor/docks/inspector_dock.h
+index ce1ba8b..22920e7 100644
+--- a/editor/docks/inspector_dock.h
++++ b/editor/docks/inspector_dock.h
+@@ -68,6 +68,8 @@ class InspectorDock : public EditorDock {
+ 		PROPERTY_NAME_STYLE_RAW,
+ 		PROPERTY_NAME_STYLE_CAPITALIZED,
+ 		PROPERTY_NAME_STYLE_LOCALIZED,
++		PROPERTY_FRIENDLY_LABELS,
++		PROPERTY_SIMPLE_VIEW,
+ 
+ 		OBJECT_METHOD_BASE = 500
+ 	};
+diff --git a/editor/docks/inspector_dock.cpp b/editor/docks/inspector_dock.cpp
+index 15cb0f3..aba862f 100644
+--- a/editor/docks/inspector_dock.cpp
++++ b/editor/docks/inspector_dock.cpp
+@@ -54,6 +54,14 @@ void InspectorDock::_prepare_menu() {
+ 	for (int i = EditorPropertyNameProcessor::STYLE_RAW; i <= EditorPropertyNameProcessor::STYLE_LOCALIZED; i++) {
+ 		menu->set_item_checked(menu->get_item_index(PROPERTY_NAME_STYLE_RAW + i), i == property_name_style);
+ 	}
++	const int friendly_idx = menu->get_item_index(PROPERTY_FRIENDLY_LABELS);
++	if (friendly_idx != -1) {
++		menu->set_item_checked(friendly_idx, inspector->is_using_friendly_labels());
++	}
++	const int simple_idx = menu->get_item_index(PROPERTY_SIMPLE_VIEW);
++	if (simple_idx != -1) {
++		menu->set_item_checked(simple_idx, inspector->is_simple_view());
++	}
+ }
+ 
+ void InspectorDock::_menu_option(int p_option) {
+@@ -213,6 +221,16 @@ void InspectorDock::_menu_option_confirm(int p_option, bool p_confirmed) {
+ 			property_name_style = (EditorPropertyNameProcessor::Style)(p_option - PROPERTY_NAME_STYLE_RAW);
+ 			inspector->set_property_name_style(property_name_style);
+ 		} break;
++		case PROPERTY_FRIENDLY_LABELS: {
++			const bool enabled = !inspector->is_using_friendly_labels();
++			inspector->set_use_friendly_labels(enabled);
++			EditorSettings::get_singleton()->set_manually("interface/inspector/use_friendly_labels", enabled);
++		} break;
++		case PROPERTY_SIMPLE_VIEW: {
++			const bool enabled = !inspector->is_simple_view();
++			inspector->set_simple_view(enabled);
++			EditorSettings::get_singleton()->set_manually("interface/inspector/simple_view", enabled);
++		} break;
+ 
+ 		default: {
+ 			if (p_option >= OBJECT_METHOD_BASE) {
+@@ -623,6 +641,11 @@ void InspectorDock::update(Object *p_object) {
+ 		p->set_item_tooltip(index, TTRC("Localization not available for current language."));
+ 	}
+ 
++	p->add_check_item(TTRC("Friendly Labels"), PROPERTY_FRIENDLY_LABELS);
++	p->set_item_tooltip(-1, TTRC("Use readable names for common properties without changing underlying Godot keys."));
++	p->add_check_item(TTRC("Simple View (Hide Internal)"), PROPERTY_SIMPLE_VIEW);
++	p->set_item_tooltip(-1, TTRC("Hide low-level internal properties until disabled or searched."));
++
+ 	p->add_separator();
+ 	p->add_shortcut(ED_SHORTCUT("property_editor/copy_params", TTRC("Copy Properties")), OBJECT_COPY_PARAMS);
+ 	p->add_shortcut(ED_SHORTCUT("property_editor/paste_params", TTRC("Paste Properties")), OBJECT_PASTE_PARAMS);
+@@ -894,6 +917,8 @@ InspectorDock::InspectorDock(EditorData &p_editor_data) {
+ 	mc->set_v_size_flags(Control::SIZE_EXPAND_FILL);
+ 
+ 	inspector = EditorInspector::create_default_inspector(search);
++	inspector->set_use_friendly_labels(EDITOR_GET("interface/inspector/use_friendly_labels"));
++	inspector->set_simple_view(EDITOR_GET("interface/inspector/simple_view"));
+ 	mc->add_child(inspector);
+ 	inspector->connect("resource_selected", callable_mp(this, &InspectorDock::_resource_selected));
+ 
