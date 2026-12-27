@@ -1,0 +1,162 @@
+diff --git a/editor/editor_main_screen.h b/editor/editor_main_screen.h
+index 122d2b5..ca622da 100644
+--- a/editor/editor_main_screen.h
++++ b/editor/editor_main_screen.h
+@@ -77,6 +77,7 @@ public:
+ 
+ 	void select_next();
+ 	void select_prev();
++	bool select_workspace_by_title(const String &p_title);
+ 
+ 	EditorMainScreen();
+ };
+diff --git a/editor/editor_main_screen.cpp b/editor/editor_main_screen.cpp
+index cce7bee..cee30f1 100644
+--- a/editor/editor_main_screen.cpp
++++ b/editor/editor_main_screen.cpp
+@@ -155,6 +155,17 @@ void EditorMainScreen::select_prev() {
+ 	}
+ }
+ 
++bool EditorMainScreen::select_workspace_by_title(const String &p_title) {
++	for (int i = 0; i < get_tab_count(); i++) {
++		EditorDock *dock = get_dock(i);
++		if (dock && (dock->get_title() == p_title || dock->get_display_title() == p_title)) {
++			set_current_tab(i);
++			return true;
++		}
++	}
++	return false;
++}
++
+ #ifndef DISABLE_DEPRECATED
+ VBoxContainer *EditorMainScreen::get_control() const {
+ 	return main_screen_vbox;
+diff --git a/editor/docks/editor_dock_manager.h b/editor/docks/editor_dock_manager.h
+index af9599d..0fbba55 100644
+--- a/editor/docks/editor_dock_manager.h
++++ b/editor/docks/editor_dock_manager.h
+@@ -81,6 +81,15 @@ class DockTabContainer;
+ class EditorDockManager : public Object {
+ 	GDCLASS(EditorDockManager, Object);
+ 
++public:
++	enum WorkspacePreset {
++		WORKSPACE_SCENE,
++		WORKSPACE_LOGIC,
++		WORKSPACE_ANIMATION,
++		WORKSPACE_PROPERTIES,
++		WORKSPACE_MAX,
++	};
++
+ private:
+ 	friend class DockContextPopup;
+ 	friend class EditorDockDragHint;
+@@ -106,6 +115,8 @@ private:
+ 	EditorDock *dock_tab_dragged = nullptr;
+ 	bool docks_visible = true;
+ 	bool forced_focus = false;
++	WorkspacePreset current_workspace_preset = WORKSPACE_SCENE;
++	EditorDock *_find_dock_by_raw_name(const String &p_name) const;
+ 
+ 	DockContextPopup *dock_context_popup = nullptr;
+ 	PopupMenu *docks_menu = nullptr;
+@@ -165,6 +176,10 @@ public:
+ 	void set_docks_visible(bool p_show);
+ 	bool are_docks_visible() const;
+ 
++	void apply_workspace_preset(WorkspacePreset p_preset);
++	WorkspacePreset get_current_workspace_preset() const { return current_workspace_preset; }
++	static String get_workspace_preset_name(WorkspacePreset p_preset);
++
+ 	void add_dock(EditorDock *p_dock);
+ 	void remove_dock(EditorDock *p_dock);
+ 
+diff --git a/editor/docks/editor_dock_manager.cpp b/editor/docks/editor_dock_manager.cpp
+index 32ef271..22a1424 100644
+--- a/editor/docks/editor_dock_manager.cpp
++++ b/editor/docks/editor_dock_manager.cpp
+@@ -203,6 +203,83 @@ EditorDock *EditorDockManager::get_dock_by_name(const String &p_name) const {
+ 	return nullptr;
+ }
+ 
++EditorDock *EditorDockManager::_find_dock_by_raw_name(const String &p_name) const {
++	for (EditorDock *dock : all_docks) {
++		if (dock->get_title() == p_name || dock->get_display_title() == p_name) {
++			return dock;
++		}
++	}
++	return nullptr;
++}
++
++String EditorDockManager::get_workspace_preset_name(WorkspacePreset p_preset) {
++	switch (p_preset) {
++		case WORKSPACE_SCENE:
++			return TTR("Workspace");
++		case WORKSPACE_LOGIC:
++			return TTR("Logic");
++		case WORKSPACE_ANIMATION:
++			return TTR("Animation");
++		case WORKSPACE_PROPERTIES:
++			return TTR("Properties");
++		default:
++			return TTR("Workspace");
++	}
++}
++
++void EditorDockManager::apply_workspace_preset(WorkspacePreset p_preset) {
++	// Non-destructive preset switcher: opens and focuses existing Godot docks without removing any tools.
++	set_docks_visible(true);
++	auto show_if_present = [this](const char *p_name, bool p_set_current) {
++		EditorDock *dock = _find_dock_by_raw_name(p_name);
++		if (dock && dock->enabled) {
++			open_dock(dock, p_set_current);
++		}
++	};
++	current_workspace_preset = p_preset;
++	switch (p_preset) {
++		case WORKSPACE_SCENE: {
++			show_if_present("Scene", true);
++			show_if_present("FileSystem", false);
++			show_if_present("Inspector", true);
++			if (EditorDock *d = _find_dock_by_raw_name("3D"); d && d->enabled) {
++				open_dock(d, true);
++			}
++		} break;
++		case WORKSPACE_LOGIC: {
++			show_if_present("Scene", true);
++			show_if_present("Signals", true);
++			show_if_present("Inspector", false);
++			// Prefer Visual Logic when installed in Phase 3; fall back to Script editor.
++			EditorDock *logic = _find_dock_by_raw_name("Visual Logic");
++			if (!logic) {
++				logic = _find_dock_by_raw_name("Script");
++			}
++			if (logic && logic->enabled) {
++				open_dock(logic, true);
++			}
++		} break;
++		case WORKSPACE_ANIMATION: {
++			show_if_present("Scene", true);
++			show_if_present("Animation", true);
++			show_if_present("AnimationTree", false);
++			show_if_present("Inspector", true);
++		} break;
++		case WORKSPACE_PROPERTIES: {
++			show_if_present("Scene", true);
++			show_if_present("Groups", false);
++			show_if_present("Signals", false);
++			show_if_present("Import", false);
++			show_if_present("Inspector", true);
++			if (EditorDock *insp = _find_dock_by_raw_name("Inspector"); insp && insp->enabled) {
++				focus_dock(insp);
++			}
++		} break;
++		default: {
++		} break;
++	}
++}
++
+ void EditorDockManager::update_docks_menu() {
+ 	docks_menu->clear();
+ 	docks_menu->reset_size();
